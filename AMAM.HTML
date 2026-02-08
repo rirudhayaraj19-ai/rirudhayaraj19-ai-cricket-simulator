@@ -1,0 +1,258 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <title>Pro Tactical Cricket Lab - 2026 Edition</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Segoe UI', Tahoma, sans-serif; color: #fff; }
+        #menu-overlay { position: absolute; inset: 0; background: rgba(0,0,0,0.95); z-index: 2000; display: flex; flex-direction: column; align-items: center; padding: 20px; }
+        .selection-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 10px; margin: 15px 0; }
+        button { padding: 12px; cursor: pointer; background: #222; color: #0f0; border: 1px solid #0f0; border-radius: 4px; font-weight: bold; }
+        button:hover { background: #0f0; color: #000; }
+        
+        #hud-left { position: absolute; top: 10px; left: 10px; width: 280px; background: rgba(0,0,0,0.85); padding: 15px; border: 1px solid #333; pointer-events: none; }
+        #hud-right { position: absolute; top: 10px; right: 10px; width: 280px; background: rgba(0,0,0,0.85); padding: 15px; border: 1px solid #333; color: #ff0; }
+        #analysis-panel { position: absolute; bottom: 20px; left: 50%; transform: translateX(-50%); width: 70%; background: rgba(0,0,0,0.9); padding: 15px; border-top: 3px solid #0f0; text-align: center; }
+        
+        .meter-bg { width: 100%; height: 8px; background: #333; margin: 5px 0; border-radius: 4px; }
+        .meter-fill { height: 100%; width: 0%; border-radius: 4px; transition: width 0.3s; }
+        #p-bowler { background: #00ffff; }
+        #p-batsman { background: #ff0000; }
+        
+        #pitch-map { width: 100px; height: 250px; background: #c2b280; border: 2px solid #fff; position: relative; margin: 10px auto; }
+        #target-cursor { position: absolute; width: 10px; height: 10px; border: 2px solid red; border-radius: 50%; transform: translate(-50%, -50%); }
+        .zone-label { font-size: 10px; color: #000; position: absolute; width: 100%; text-align: center; pointer-events: none; opacity: 0.5; }
+    </style>
+</head>
+<body>
+
+<div id="menu-overlay">
+    <h1>CRICKET TACTICAL LAB</h1>
+    <h3>SELECT BATSMAN</h3>
+    <div class="selection-grid" id="bat-btns">
+        <button onclick="setBat('AB de Villiers')">ABD</button>
+        <button onclick="setBat('Virat Kohli')">V. KOHLI</button>
+        <button onclick="setBat('Suryakumar Yadav')">SKY</button>
+        <button onclick="setBat('Rohit Sharma')">ROHIT</button>
+        <button onclick="setBat('Chris Gayle')">GAYLE</button>
+        <button onclick="setBat('David Warner')">WARNER</button>
+        <button onclick="setBat('Travis Head')">T. HEAD</button>
+        <button onclick="setBat('Hardik Pandya')">PANDYA</button>
+    </div>
+    <h3>SELECT BOWLER</h3>
+    <div class="selection-grid" id="bowl-btns">
+        <button onclick="setBowl('Jasprit Bumrah')">BUMRAH</button>
+        <button onclick="setBowl('Mitchell Starc')">STARC</button>
+        <button onclick="setBowl('Shane Warne')">WARNE</button>
+        <button onclick="setBowl('Brett Lee')">LEE</button>
+        <button onclick="setBowl('Shoaib Akhtar')">AKHTAR</button>
+        <button onclick="setBowl('Anil Kumble')">KUMBLE</button>
+        <button onclick="setBowl('M. Muralitharan')">MURALI</button>
+    </div>
+</div>
+
+<div id="hud-left">
+    <b>MATCHUP:</b> <span id="match-txt"></span><br>
+    <b>VAR:</b> <span id="var-txt">Standard</span><br>
+    <b>SPEED:</b> <span id="speed-txt">145</span> km/h
+    <hr>
+    <b>BOWLER PRESSURE</b>
+    <div class="meter-bg"><div id="p-bowler" class="meter-fill"></div></div>
+    <b>BATSMAN PRESSURE</b>
+    <div class="meter-bg"><div id="p-batsman" class="meter-fill"></div></div>
+    <div id="pitch-map"><div id="target-cursor"></div></div>
+</div>
+
+<div id="hud-right">
+    <b>AI PREDICTION ENGINE:</b>
+    <div id="ai-thought" style="margin-top:10px; font-style: italic;">Waiting for bowler...</div>
+    <hr>
+    <div id="prob-stats" style="font-size: 12px; line-height: 1.6;">
+        Hit Prob: --%<br>Wicket Prob: --%<br>Adaptation: 0
+    </div>
+</div>
+
+<div id="analysis-panel">
+    <div id="analysis-main" style="font-size: 1.4em; color: #0f0;">READY FOR DELIVERY</div>
+    <div id="analysis-sub" style="font-size: 0.9em; color: #aaa;">ARROWS: Aim | 1-4: Variations | SPACE: Bowl</div>
+</div>
+
+<script type="importmap">
+    { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+
+// --- STATE MANAGEMENT ---
+let scene, camera, renderer, ball, batsman, bat, bowler;
+let isMoving = false, ballPos = new THREE.Vector3(), ballVel = new THREE.Vector3();
+let selectedBat = "", selectedBowl = "";
+let targetX = 0, targetZ = -7;
+let bPressure = 0, batPressure = 0, lastZ = 0, adaptationLevel = 0;
+let variation = "Fast Standard";
+
+// --- SELECTION LOGIC ---
+window.setBat = (n) => selectedBat = n;
+window.setBowl = (n) => {
+    selectedBowl = n;
+    if(selectedBat) {
+        document.getElementById('menu-overlay').style.display = 'none';
+        document.getElementById('match-txt').innerText = selectedBowl + " vs " + selectedBat;
+        initGame();
+    }
+}
+
+// --- CORE GAME ENGINE ---
+function initGame() {
+    scene = new THREE.Scene();
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.body.appendChild(renderer.domElement);
+
+    const light = new THREE.DirectionalLight(0xffffff, 1.5);
+    light.position.set(5, 10, 5);
+    scene.add(light, new THREE.AmbientLight(0x404040));
+
+    // Pitch & Ground (Real 22-yard scaling)
+    const pitchBase = new THREE.Mesh(new THREE.BoxGeometry(3.05, 0.1, 20.12), new THREE.MeshStandardMaterial({color: 0xc2b280}));
+    scene.add(pitchBase);
+
+    // Crease Markings
+    const creaseMat = new THREE.MeshBasicMaterial({color: 0xffffff});
+    const poppingCrease = new THREE.Mesh(new THREE.PlaneGeometry(3.05, 0.05), creaseMat);
+    poppingCrease.rotation.x = -Math.PI/2;
+    poppingCrease.position.set(0, 0.06, -8.8);
+    scene.add(poppingCrease);
+
+    // Length Zones (Visual)
+    addZone(0x00ffff, -9.5, 1, 0.4); // Yorker
+    addZone(0x00ff00, -7.5, 2.5, 0.2); // Full
+    addZone(0xffff00, -5, 2.5, 0.2);   // Good
+    addZone(0xff0000, -2, 3.5, 0.2);   // Short
+
+    // Models
+    const charGeo = new THREE.CapsuleGeometry(0.3, 1, 4, 8);
+    batsman = new THREE.Mesh(charGeo, new THREE.MeshStandardMaterial({color: 0x0000ff}));
+    batsman.position.set(0, 0.8, -10);
+    scene.add(batsman);
+
+    bat = new THREE.Mesh(new THREE.BoxGeometry(0.12, 0.9, 0.2), new THREE.MeshStandardMaterial({color: 0x553311}));
+    bat.position.set(0.4, 0, 0.2);
+    batsman.add(bat);
+
+    bowler = new THREE.Mesh(charGeo, new THREE.MeshStandardMaterial({color: 0xffffff}));
+    bowler.position.set(0.8, 0.8, 10);
+    scene.add(bowler);
+
+    ball = new THREE.Mesh(new THREE.SphereGeometry(0.11), new THREE.MeshStandardMaterial({color: 0xff0000}));
+    scene.add(ball);
+
+    updateUI();
+    animate();
+}
+
+function addZone(col, z, len, op) {
+    const zone = new THREE.Mesh(new THREE.PlaneGeometry(3.05, len), new THREE.MeshBasicMaterial({color: col, transparent: true, opacity: op}));
+    zone.rotation.x = -Math.PI/2;
+    zone.position.set(0, 0.055, z);
+    scene.add(zone);
+}
+
+// --- TACTICAL AI ENGINE ---
+function calculateAI() {
+    // Detect Adaptation
+    if (Math.abs(targetZ - lastZ) < 0.5) adaptationLevel += 1;
+    else adaptationLevel = 0;
+    
+    lastZ = targetZ;
+
+    // Shot Prediction
+    let prediction = "Reading release...";
+    if (targetZ < -9) prediction = "Predicting Yorker - Moving forward!";
+    else if (targetZ > -4) prediction = "Short ball sensed - Shifting to backfoot.";
+    else if (adaptationLevel > 1) prediction = "Pattern detected! Ready to attack.";
+
+    document.getElementById('ai-thought').innerText = prediction;
+
+    // Probabilities
+    let cleanHit = 50 + (adaptationLevel * 15) - (batPressure * 0.5);
+    let wicketProb = 5 + (batPressure * 0.4) - (adaptationLevel * 2);
+    
+    document.getElementById('prob-stats').innerHTML = `
+        Clean Hit Prob: ${Math.min(95, cleanHit).toFixed(0)}%<br>
+        Wicket Prob: ${Math.min(90, wicketProb).toFixed(0)}%<br>
+        Adaptation: ${adaptationLevel}
+    `;
+    
+    return { cleanHit, wicketProb };
+}
+
+function deliverBall() {
+    if(isMoving) return;
+    const stats = calculateAI();
+    isMoving = true;
+    ballPos.set(0.8, 2.3, 10);
+    
+    const time = 35;
+    ballVel.set((targetX - 0.8)/time, 0.05, (targetZ - 10)/time);
+    
+    document.getElementById('analysis-main').innerText = "BALL DELIVERED...";
+}
+
+// --- INPUTS ---
+window.addEventListener('keydown', (e) => {
+    if(e.code === 'Space') deliverBall();
+    if(e.code === 'ArrowLeft') targetX = Math.max(-1.4, targetX - 0.1);
+    if(e.code === 'ArrowRight') targetX = Math.min(1.4, targetX + 0.1);
+    if(e.code === 'ArrowUp') targetZ = Math.max(-10, targetZ - 0.4);
+    if(e.code === 'ArrowDown') targetZ = Math.min(5, targetZ + 0.4);
+    
+    if(e.key === '1') variation = "Outswing";
+    if(e.key === '2') variation = "Inswing";
+    if(e.key === '3') variation = "Yorker";
+    if(e.key === '4') variation = "Slower Ball";
+    
+    updateUI();
+});
+
+function updateUI() {
+    document.getElementById('var-txt').innerText = variation;
+    document.getElementById('target-cursor').style.left = (targetX/3 * 100 + 50) + "px";
+    document.getElementById('target-cursor').style.top = ((-targetZ + 10)/20 * 250) + "px";
+    document.getElementById('p-bowler').style.width = bPressure + "%";
+    document.getElementById('p-batsman').style.width = batPressure + "%";
+}
+
+function animate() {
+    requestAnimationFrame(animate);
+    if(isMoving) {
+        ballVel.y -= 0.005; // Gravity
+        ballPos.add(ballVel);
+        
+        if(ballPos.y < 0.1) ballVel.y *= -0.55; // Bounce
+
+        // Result Logic
+        if(ballPos.z < -10) {
+            isMoving = false;
+            let success = Math.random() * 100 < (50 + adaptationLevel * 10);
+            if(success) {
+                document.getElementById('analysis-main').innerText = "BOUNDARY! " + selectedBat + " scores 4";
+                batPressure = Math.max(0, batPressure - 10);
+                bPressure = Math.min(100, bPressure + 15);
+            } else {
+                document.getElementById('analysis-main').innerText = "WICKET! " + selectedBowl + " takes the wicket";
+                batPressure = 100;
+                bPressure = 0;
+            }
+        }
+    }
+    ball.position.copy(ballPos);
+    camera.position.set(0, 5, 18);
+    camera.lookAt(0, 1, -2);
+    renderer.render(scene, camera);
+}
+</script>
+</body>
+</html>
